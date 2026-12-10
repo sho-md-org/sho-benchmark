@@ -47,7 +47,7 @@ class Grading(unittest.TestCase):
                 grade.extract_json_object(value)
 
     def test_run_failure_and_grade_shapes(self):
-        prompts = {"tag": (["run1", "run2"], "prompt")}
+        prompts = {"tag": (["run1", "run2"], "prompt", ["P1"])}
         for stdout, code in (("bad", 0), ("[]", 0), ('{"result":null}', 0), (json.dumps({"result": '{"X1":{}}'}), 0), (json.dumps({"result": '{"X1":{},"X2":[] }'}), 0), (json.dumps({"result": '{"X1":{},"X2":{} }'}), 2)):
             with self.subTest(stdout=stdout, code=code):
                 self.runner.reset_mock()
@@ -60,9 +60,27 @@ class Grading(unittest.TestCase):
         good = self.runner.return_value
         self.runner.side_effect = [subprocess.TimeoutExpired("mock", 1), good]
         with patch.dict(os.environ, {}, clear=True):
-            result = grade.run("tag", {"tag": (["run1"], "prompt")}, "opus")
+            result = grade.run("tag", {"tag": (["run1"], "prompt", ["P1"])}, "opus")
         self.assertEqual(result, {"run1": {"P1": False}})
         self.assertEqual(self.runner.call_args.kwargs["env"], {"HOME": "", "PATH": "", "USER": "", "LANG": "en_US.UTF-8"})
+
+    def test_required_cell_criteria_must_be_booleans(self):
+        prompts = {"tag": (["run1"], "prompt", ["P1", "R3"])}
+        valid = {"P1": False, "R3": True}
+
+        def response(answer):
+            return subprocess.CompletedProcess([], 0, json.dumps({"result": json.dumps({"X1": answer})}), "")
+
+        for invalid in ({}, {"P1": False}, {"P1": "false", "R3": True}, {"P1": False, "R3": 1}):
+            with self.subTest(invalid=invalid):
+                self.runner.reset_mock()
+                self.runner.side_effect = [response(invalid), response(invalid)]
+                self.assertEqual(grade.run("tag", prompts, "opus"), {"run1": {"error": "Missing or invalid answer grade"}})
+                self.assertEqual(self.runner.call_count, 2)
+                self.runner.reset_mock()
+                self.runner.side_effect = [response(invalid), response(valid)]
+                self.assertEqual(grade.run("tag", prompts, "opus"), {"run1": valid})
+                self.assertEqual(self.runner.call_count, 2)
 
     def test_atomic_json_cleanup_and_nonfinite_rejection(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -80,6 +98,10 @@ class Grading(unittest.TestCase):
             self.assertEqual(grade.read_json(path), {"text": "é"})
 
     def test_grade_runs_subset_and_output_shapes(self):
+        answer_grade = {"R1": True, "R2": True, "R3": True, "P1": False}
+        self.runner.return_value = subprocess.CompletedProcess(
+            [], 0, json.dumps({"result": json.dumps({"X1": answer_grade})}), ""
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "data").mkdir()
@@ -96,7 +118,7 @@ class Grading(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(grade.main(["opus", "out", "subset.json"]), 0)
                 self.assertEqual(grade.read_json("out/regex-leaks.json"), {"1-P01-1": False})
-                self.assertEqual(grade.read_json("out/judge.json"), {"1-P01-1": {"P1": False}})
+                self.assertEqual(grade.read_json("out/judge.json"), {"1-P01-1": answer_grade})
                 self.assertEqual(self.runner.call_count, 1)
             finally:
                 os.chdir(previous)
