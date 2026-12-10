@@ -1,3 +1,4 @@
+from collections import Counter
 import concurrent.futures as cf
 import json
 import os
@@ -53,6 +54,35 @@ def validate(value, fields):
     return value
 
 
+
+def record_reference(value, field, candidates):
+    if not isinstance(value, dict):
+        raise ValueError("model response list must contain objects")
+    record = value.get(field)
+    if not isinstance(record, str) or record not in candidates:
+        raise ValueError(f"model response has an unknown {field}")
+    return record
+
+
+def validate_links(value, commitments, decisions):
+    validate(value, ("links",))
+    expected = Counter(entry["record"] for entry in commitments)
+    decision_records = {entry["record"] for entry in decisions}
+    actual = Counter()
+    for link in value["links"]:
+        actual[record_reference(link, "commitment_record", expected)] += 1
+        latest = link.get("latest_decision_record")
+        if latest is not None and (not isinstance(latest, str) or latest not in decision_records):
+            raise ValueError("model response has an unknown latest_decision_record")
+        if not isinstance(link.get("affecting_decisions"), list):
+            raise ValueError("model link requires an affecting_decisions list")
+        for decision in link["affecting_decisions"]:
+            record_reference(decision, "record", decision_records)
+    if actual != expected:
+        raise ValueError("model links must account for every commitment")
+    return value
+
+
 def write_atomic(path, value):
     path = Path(path)
     temporary = None
@@ -80,9 +110,14 @@ def run_extract(corpus_path='data/corpus.json', output_path='data/model-stage1.j
     def stage1(batch):
         retry_log = []
         body = "\n\n".join(f"[{r['id']}] {r['title']} ({r['tool']}, {r['date']})\n{r['body']}" for r in batch)
+        record_ids = {record["id"] for record in batch}
         for _ in (1, 2):
             try:
-                return validate(call_model(S1 + "\n\nRECORDS:\n" + body, 'sonnet'), fields), retry_log
+                response = validate(call_model(S1 + "\n\nRECORDS:\n" + body, "sonnet"), fields)
+                for field in fields:
+                    for entry in response[field]:
+                        record_reference(entry, "record", record_ids)
+                return response, retry_log
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 retry_log.append(f'stage1 retry: {error}')
         return dict(commitments=[], decisions=[], dependencies=[], error=True), retry_log
@@ -96,9 +131,9 @@ def run_extract(corpus_path='data/corpus.json', output_path='data/model-stage1.j
     links = {'links': []}
     for _ in (1, 2):
         try:
-            links = validate(call_model(S2 + "\n\nCOMMITMENTS:\n" + json.dumps(C)
+            links = validate_links(call_model(S2 + "\n\nCOMMITMENTS:\n" + json.dumps(C)
                              + "\n\nDECISIONS:\n" + json.dumps(D)
-                             + "\n\nDEPENDENCIES:\n" + json.dumps(P), 'opus'), ('links',))
+                             + "\n\nDEPENDENCIES:\n" + json.dumps(P), 'opus'), C, D)
             break
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             log.append(f'stage2 retry: {error}')
