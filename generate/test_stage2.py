@@ -91,6 +91,10 @@ class Stage2Tests(unittest.TestCase):
                     os.chdir(original_directory)
         with patch.object(stage2.subprocess, "run", return_value=response(json.dumps({"links": [link, other]}))):
             self.assertEqual(stage2.run_stage2(model)["links"], [link, other])
+        model["commitments"] = [{"record": "c1"}, {"record": "c1"}]
+        another_promise = {**link, "feature": "Another feature"}
+        with patch.object(stage2.subprocess, "run", return_value=response(json.dumps({"links": [link, another_promise]}))):
+            self.assertEqual(stage2.run_stage2(model)["links"], [link, another_promise])
 
     def test_main_success(self):
         with patch('builtins.open', unittest.mock.mock_open(read_data=json.dumps(MODEL))) as opened, patch.object(stage2.subprocess, 'run', return_value=response()), patch.object(stage2, 'write_atomic') as write, contextlib.redirect_stdout(io.StringIO()):

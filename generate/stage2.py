@@ -1,4 +1,5 @@
 # SITE-11 stage 2: canonical feature and named decision owner.
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -39,12 +40,12 @@ def extract_json_object(text):
 def validate_links(links, commitments):
     if not isinstance(links, list):
         raise ValueError("Stage 2 links must be a list")
-    remaining = {commitment["record"] for commitment in commitments}
+    remaining = Counter(commitment["record"] for commitment in commitments)
     for link in links:
         if not isinstance(link, dict):
             raise ValueError("Each stage 2 link must be an object")
         record = link.get("commitment_record")
-        if not isinstance(record, str) or record not in remaining:
+        if not isinstance(record, str) or remaining[record] < 1:
             raise ValueError("Stage 2 link has an unknown or repeated commitment")
         for field in ("feature", "current_state"):
             if not isinstance(link.get(field), str) or not link[field].strip():
@@ -61,8 +62,8 @@ def validate_links(links, commitments):
                            for field in ("record", "date", "effect"))
                     or not isinstance(decision.get("via_dependency"), bool)):
                 raise ValueError("Stage 2 affecting decision has an invalid shape")
-        remaining.remove(record)
-    if remaining:
+        remaining[record] -= 1
+    if any(remaining.values()):
         raise ValueError("Stage 2 links did not account for all commitments")
 
 
