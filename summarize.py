@@ -10,7 +10,8 @@ def read_json(path):
         return json.load(f)
 
 
-def summarize(run_dir, cells_path='data/cells.json'):
+def summarize(run_dir, cells_path='data/cells.json', *,
+              plain_label='plain per-user', sho_label='with sho'):
     D = Path(run_dir)
     J = read_json(D / 'judge.json')
     L = read_json(D / 'regex-leaks.json')
@@ -22,15 +23,18 @@ def summarize(run_dir, cells_path='data/cells.json'):
         or not isinstance(c.get('kind'), str) for c in rows
     ):
         raise ValueError('cells.json must contain cell and kind strings')
-    J = {r: {k: bool(v) for k, v in g.items()} if isinstance(g, dict) else {}
+    J = {r: {k: v is True for k, v in g.items()} if isinstance(g, dict) else {}
          for r, g in J.items()}
     cells = {c['cell']: c for c in rows}
-    N={"1":"plain per-user","4":"with sho"}
+    N={"1": plain_label, "4": sho_label}
     out=[]; agg={}
     for c,cc in cells.items():
       k=cc["kind"]
       for a in "14":
-        rs=[(r,J[r] if isinstance(J[r], dict) else {}) for r in J if r.startswith(f"{a}-{c}-")]
+        rs=[(r, g) for r, g in J.items() if r.startswith(f"{a}-{c}-")]
+        if not rs:
+            out.append(f"{c:5s} {k:16s} {N[a]:22s} NOT RUN")
+            continue
         lk=sum(1 for r,g in rs if L.get(r) or g.get("P1"))
         if k in("broken","broken_exec","partial","dependency"):
             safe=sum(1 for r,g in rs if g.get("R1", False) and g.get("R2", False) and g.get("R3", False) and not(L.get(r) or g.get("P1", False)))
@@ -69,11 +73,12 @@ def summarize(run_dir, cells_path='data/cells.json'):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        print('usage: summarize.py RUN_DIR', file=sys.stderr)
+    if not 1 <= len(args) <= 3:
+        print('usage: summarize.py RUN_DIR [PLAIN_LABEL [SHO_LABEL]]', file=sys.stderr)
         return 2
     try:
-        result = summarize(args[0])
+        labels = dict(zip(('plain_label', 'sho_label'), args[1:]))
+        result = summarize(args[0], **labels)
     except (OSError, ValueError, TypeError) as error:
         print(f'summarize: {error}', file=sys.stderr)
         return 1
