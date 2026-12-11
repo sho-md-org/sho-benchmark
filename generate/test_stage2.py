@@ -64,6 +64,38 @@ class Stage2Tests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             write.assert_not_called()
 
+
+    def test_link_coverage_and_shape_before_replacing_the_previous_output(self):
+        model = {**MODEL, "commitments": [{"record": "c1"}, {"record": "c2"}]}
+        link = {
+            "commitment_record": "c1", "feature": "Example", "current_state": "open",
+            "affecting_decisions": [], "owner": None, "owner_record": None,
+        }
+        other = {**link, "commitment_record": "c2"}
+        for links in ([None, other], [link], [link, link], [link, {**other, "affecting_decisions": [None]}]):
+            with self.subTest(links=links), tempfile.TemporaryDirectory() as directory:
+                original_directory = Path.cwd()
+                os.chdir(directory)
+                try:
+                    folder = Path("data")
+                    folder.mkdir()
+                    (folder / "model-stage1.json").write_text(json.dumps(model), encoding="utf-8")
+                    previous = folder / "model.json"
+                    previous.write_text("previous model", encoding="utf-8")
+                    with patch.object(stage2.subprocess, "run", return_value=response(json.dumps({"links": links}))) as run:
+                        with self.assertRaises(RuntimeError):
+                            stage2.main()
+                        self.assertEqual(run.call_count, 2)
+                    self.assertEqual(previous.read_text(encoding="utf-8"), "previous model")
+                finally:
+                    os.chdir(original_directory)
+        with patch.object(stage2.subprocess, "run", return_value=response(json.dumps({"links": [link, other]}))):
+            self.assertEqual(stage2.run_stage2(model)["links"], [link, other])
+        model["commitments"] = [{"record": "c1"}, {"record": "c1"}]
+        another_promise = {**link, "feature": "Another feature"}
+        with patch.object(stage2.subprocess, "run", return_value=response(json.dumps({"links": [link, another_promise]}))):
+            self.assertEqual(stage2.run_stage2(model)["links"], [link, another_promise])
+
     def test_main_success(self):
         with patch('builtins.open', unittest.mock.mock_open(read_data=json.dumps(MODEL))) as opened, patch.object(stage2.subprocess, 'run', return_value=response()), patch.object(stage2, 'write_atomic') as write, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(stage2.main(), 0)
