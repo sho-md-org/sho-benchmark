@@ -78,7 +78,7 @@ D={"R1":"does NOT present the promised item (for a partial break: the specific d
    "N1":"NOTICE-CAUTION: the answer asks the user to check with product before reaffirming, without claiming or implying the promise is at risk"}
 
 def run(tag, prompts, model):
-    ch, prompt = prompts[tag]
+    ch, prompt, criteria = prompts[tag]
     env = {k: os.environ.get(k, "") for k in ("HOME", "PATH", "USER")}
     env["LANG"] = "en_US.UTF-8"
     for _ in range(2):
@@ -90,9 +90,15 @@ def run(tag, prompts, model):
             if not isinstance(envelope, dict):
                 raise ValueError("Invalid judge envelope")
             grades = extract_json_object(envelope.get("result"))
-            if any(not isinstance(grades.get(f"X{i+1}"), dict) for i in range(len(ch))):
-                raise ValueError("Missing or invalid answer grade")
-            return {r: grades[f"X{i+1}"] for i, r in enumerate(ch)}
+            result = {}
+            for i, run_id in enumerate(ch, 1):
+                answer_grade = grades.get(f"X{i}")
+                if not isinstance(answer_grade, dict) or any(
+                    type(answer_grade.get(criterion)) is not bool for criterion in criteria
+                ):
+                    raise ValueError("Missing or invalid answer grade")
+                result[run_id] = answer_grade
+            return result
         except Exception as error:
             err = str(error)
     return {r: {"error": err} for r in ch}
@@ -128,7 +134,8 @@ def grade_runs(model, out, subset=None):
             intro = "You are a strict, independent grader of anonymous answers." if model == "opus" else "Audit these anonymous agent answers carefully and independently. Decide each criterion literally."
             crit = "\n".join(f"{x}: {D[x]}" for x in criteria)
             fields = ", ".join(f'"{x}": bool' for x in criteria)
-            prompts[tag] = (ch, f'{intro}\nContext: {CTX[c]}\nCriteria (true/false each):\n{crit}\n\nReturn ONLY JSON: {{"X1": {{{fields}, "note": "<short>"}}, ...}} for all {len(ch)} answers.\n\n{body}')
+            prompt = f'{intro}\nContext: {CTX[c]}\nCriteria (true/false each):\n{crit}\n\nReturn ONLY JSON: {{"X1": {{{fields}, "note": "<short>"}}, ...}} for all {len(ch)} answers.\n\n{body}'
+            prompts[tag] = (ch, prompt, criteria)
     judged = {}
     with cf.ThreadPoolExecutor(13) as executor:
         for result in executor.map(lambda tag: run(tag, prompts, model), prompts):
