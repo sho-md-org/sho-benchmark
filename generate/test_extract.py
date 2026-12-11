@@ -68,7 +68,7 @@ class ExtractTests(unittest.TestCase):
 
     def test_success_schema_and_prompt(self):
         stage1 = dict(commitments=[{'record': 'r'}], decisions=[], dependencies=[])
-        self.run.side_effect = [self.response(stage1), self.response({'links': [{'commitment_record': 'r'}]})]
+        self.run.side_effect = [self.response(stage1), self.response({'links': [{'commitment_record': 'r', 'affecting_decisions': []}]})]
         result = self.extract()
         self.assertEqual(result['commitments'], stage1['commitments'])
         self.assertEqual(result['errors'], 0)
@@ -89,6 +89,29 @@ class ExtractTests(unittest.TestCase):
             value[field] = {}
             with self.assertRaises(ValueError):
                 module.validate(value, ('commitments', 'decisions', 'dependencies'))
+
+
+    def test_invalid_members_and_references_retry(self):
+        empty = dict(commitments=[], decisions=[], dependencies=[])
+        commitment = {"record": "r"}
+        stage1 = {**empty, "commitments": [commitment, commitment]}
+        link = {"commitment_record": "r", "affecting_decisions": []}
+        cases = (
+            ({**empty, "commitments": [None]}, {"links": [None]}),
+            ({**empty, "dependencies": [{"record": "foreign"}]}, {"links": [link]}),
+            ({**empty, "decisions": [2]}, {"links": [link, {**link, "latest_decision_record": "foreign"}]}),
+        )
+        for bad_stage1, bad_stage2 in cases:
+            with self.subTest(bad_stage1=bad_stage1, bad_stage2=bad_stage2):
+                self.run.side_effect = [
+                    self.response(bad_stage1), self.response(stage1),
+                    self.response(bad_stage2), self.response({"links": [link, link]}),
+                ]
+                result = self.extract()
+                self.assertEqual(result["commitments"], [commitment, commitment])
+                self.assertEqual(result["links"], [link, link])
+                self.assertEqual(result["errors"], 0)
+                self.assertEqual(len(result["log"]), 2)
 
     def test_subprocess_failures_exhaust_retries(self):
         self.run.side_effect = [OSError('missing'), subprocess.TimeoutExpired('mock', 590),
